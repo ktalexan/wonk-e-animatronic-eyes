@@ -1,0 +1,12 @@
+# PlatformIO build, library, and core caches
+.pio/
+
+# Per-machine VS Code workspaces & IntelliSense caches
+*.code-workspace
+.vscode/.browse*
+.vscode/ipch/
+.vscode/settings.json
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
