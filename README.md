@@ -1,2 +1,74 @@
-# wonk-e-animatronic-eyes
-Monorepo for Wonk-E animatronic eyes firmware (v6.3): dual-eye calibration, motion state machines, shared headers, and multi-board PlatformIO rigs (Uno, Nano, ESP32-S3, ESP-32S)
+<h1 align="center">👁️ Wonk-E Animatronic Eyes</h1>
+<div align="center">
+
+<h3>🤖 Dual-Eye Animatronic Firmware & Multi-Board PlatformIO Monorepo</h3>
+
+**👤 Kostas Alexandridis, PhD, GISP** | *Firmware v6.3, December 2026*
+
+[![Repo](https://img.shields.io/badge/GitHub-ktalexan%2Fwonk--e--animatronic--eyes-navy?style=plastic&logo=github&labelColor=black)](https://github.com/ktalexan/wonk-e-animatronic-eyes)
+[![GitHub License](https://img.shields.io/github/license/ktalexan/wonk-e-animatronic-eyes?style=plastic&color=brightgreen&labelColor=black)](LICENSE)
+[![Firmware](https://img.shields.io/static/v1?style=plastic&label=firmware&message=v6.3&color=blue&labelColor=black)](#command-reference-v63)
+[![Build](https://img.shields.io/static/v1?style=plastic&label=build&message=PlatformIO&color=orange&logo=platformio&labelColor=black)](#platformio-rigs-rigs)
+[![Language](https://img.shields.io/static/v1?style=plastic&label=language&message=C%2B%2B&logo=cplusplus&color=purple&labelColor=black)](#shared-core-sharedwonk_e_core)
+
+</div>
+
+---
+
+## 📋 Wonk-E Project Overview
+
+**Description**: Monorepo for Wonk-E animatronic eyes firmware (v6.3), shared headers, per-rig calibration tables, and PlatformIO projects across multiple microcontrollers and servo drivers.
+
+**Keywords**: `animatronic-eyes`, `platformio`, `monorepo`, `arduino`, `esp32`, `esp32-s3`, `pca9685`, `servo-control`, `robotics`, `wonk-e`
+
+**Repository Type**: Public Git Monorepo (single Git root; no nested `.git` folders inside `rigs/`)
+
+Below, the repository folder structure is provided with anchor links to each section.
+
+## 📁 Folder Structure
+
+- 📄 [**.gitignore**](.gitignore) → [Root Configuration](#root-configuration-files) (excludes `.pio/`, local `*.code-workspace`, OS caches)
+- 📋 [**FLEET.md**](FLEET.md) → [Fleet Registry](#fleet-registry-fleetmd) (`rig_id`, board, driver, COM/USB port, Git tag)
+- 🧩 [**shared**](shared/) → [Shared Core](#shared-core-sharedwonk_e_core)
+  - 📄 [**wonk_e_core.h**](shared/wonk_e_core/wonk_e_core.h): Shared firmware version, tick bounds, channel map, and enums
+- 🔧 [**rigs**](rigs/) → [PlatformIO Rigs](#platformio-rigs-rigs)
+  - 🛠️ [**uno**](rigs/uno/): Arduino Uno + Adafruit 16-Channel PWM/Servo Shield (`0x40`)
+  - 🛠️ [**nano**](rigs/nano/): Arduino Nano v3.0 + off-board PCA9685 (`0x40`)
+  - 🛠️ [**esp**](rigs/esp/): ESP32-S3 + off-board PCA9685 (`0x40`)
+  - 🛠️ [**wonk-e-32s**](rigs/wonk-e-32s/): ESP-32S 38-pin direct GPIO (`ESP32Servo`)
+
+## 🚀 Getting Started
+
+1. Clone `https://github.com/ktalexan/wonk-e-animatronic-eyes.git` into `Documents/GitHub/wonk-e-animatronic-eyes`.
+2. Open the repo in **VS Code Project Manager** (`Wonk-E Monorepo`) and **GitKraken Desktop**.
+3. Build or upload a specific rig with PlatformIO (e.g., `pio run -d rigs/uno -e uno_main`).
+
+## Root Configuration Files
+- `.gitignore` and `README.md` live at the repository root outside PlatformIO.
+
+## Fleet Registry (`FLEET.md`)
+Tracks each rig's controller, shield/driver, serial port, and last flashed Git tag.
+
+## Shared Core (`shared/wonk_e_core`)
+- `wonk_e_core.h` is referenced via `-I../../../shared/wonk_e_core` in each rig's `platformio.ini`.
+
+## PlatformIO Rigs (`rigs/`)
+### `rigs/uno` (Adafruit Shield)
+Baseline dual-eye build on Arduino Uno + Adafruit shield (`0x40`), channels `{0, 1, 2, 4, 5, 6}`.
+
+### `rigs/nano` (PCA9685)
+Arduino Nano v3.0 + off-board PCA9685 breakout (`0x40`).
+
+### `rigs/esp` (PCA9685)
+ESP32-S3 + off-board PCA9685 breakout (`0x40`).
+
+### `rigs/wonk-e-32s` (Direct 38-Pin Shield)
+ESP-32S direct GPIO (`13, 14, 27, 26, 25, 33`) with `wonk-e-32s_calibrate` and `wonk-e-32s_main` environments.
+
+## Command Reference (v6.3)
+Serial at 115200 baud (LF), `[Wonk-E]` narration prefix when `describe` is on: `help`, `status`, `limits`, `relax`, `describe [on|off]`, `wake`, `scan`, `glance`, `center`, `blink`, `doubleblink`, `slowblink`, `wink left`, `wink right`, `sleep`, `squint`, `sideeye [left|right]`, `surprised`, `drowsy`, `roll`, `look <h> <v>`, `left`, `right`, `up`, `down`, `auto`.
+```[cite: 1, 2, 3, 4]
+
+Two small notes for GitHub rendering:
+- Relative folder links (`rigs/uno/`) work on GitHub, while `#anchor` links work best if your heading text matches the slug (GitHub strips emojis/punctuation from auto-anchors, so `## 📁 Folder Structure` becomes `#-folder-structure`).
+- Shields.io's `github/license/...` badge reads your root `LICENSE` file once the MIT license is committed.
