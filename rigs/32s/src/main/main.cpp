@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/semphr.h>
 
 #if defined(WONK_E_ENABLE_WIFI)
 #include "wifi_control.h"
@@ -23,6 +24,10 @@ namespace
   };
 
   QueueHandle_t g_cmdQueue = nullptr;
+  SemaphoreHandle_t g_reportMutex = nullptr;
+  String g_latestStatusReport;
+  String g_latestLimitsReport;
+  unsigned long g_lastReportBuildMs = 0;
 
   // 50 Hz servo PWM parameters (16-bit resolution)
   constexpr uint32_t SERVO_FREQ_HZ = 50;
@@ -179,47 +184,47 @@ namespace
     }
   }
 
-  const __FlashStringHelper *modeToString(MotionMode mode)
+  const char *modeToCStr(MotionMode mode)
   {
     switch (mode)
     {
     case MODE_AUTO_GAZE:
-      return F("AUTO_GAZE");
+      return "AUTO_GAZE";
     case MODE_CENTER_HOLD:
-      return F("CENTER_HOLD");
+      return "CENTER_HOLD";
     case MODE_SLEEP:
-      return F("SLEEP");
+      return "SLEEP";
     case MODE_SQUINT:
-      return F("SQUINT");
+      return "SQUINT";
     case MODE_SIDEEYE:
-      return F("SIDEEYE");
+      return "SIDEEYE";
     case MODE_SURPRISED:
-      return F("SURPRISED");
+      return "SURPRISED";
     case MODE_DROWSY:
-      return F("DROWSY");
+      return "DROWSY";
     case MODE_MANUAL_HOLD:
-      return F("MANUAL_HOLD");
+      return "MANUAL_HOLD";
     default:
-      return F("UNKNOWN");
+      return "UNKNOWN";
     }
   }
 
-  const __FlashStringHelper *lidActionToString(LidAction action)
+  const char *lidActionToCStr(LidAction action)
   {
     switch (action)
     {
     case LID_IDLE:
-      return F("IDLE");
+      return "IDLE";
     case LID_BLINK:
-      return F("BLINK");
+      return "BLINK";
     case LID_SLOW_BLINK:
-      return F("SLOW_BLINK");
+      return "SLOW_BLINK";
     case LID_WINK_LEFT:
-      return F("WINK_LEFT");
+      return "WINK_LEFT";
     case LID_WINK_RIGHT:
-      return F("WINK_RIGHT");
+      return "WINK_RIGHT";
     default:
-      return F("UNKNOWN");
+      return "UNKNOWN";
     }
   }
 
@@ -290,51 +295,80 @@ namespace
     Serial.println(F("Timed/one-shot: blink, doubleblink, slowblink, wink, roll, scan/glance, wake, SURPRISED (2.5s)"));
   }
 
+  String buildStatusReport()
+  {
+    const char *relaxStr = servosRelaxed ? "RELAXED" : (sleepRelaxEnabled ? "ARMED" : "OFF");
+    char buf[640];
+    snprintf(buf, sizeof(buf),
+             "--- Wonk-E 32S Status (v%s) ---\n"
+             "Mode: %s | LidAction: %s (stage %u) | Relax: %s | Describe: %s\n"
+             "Gaze: h=%.2f, v=%.2f | step=%d deg/tick | roll=%s | 2xBlink=%s\n"
+             "R_LID (GPIO 13): %d -> %d | L_LID (GPIO 26): %d -> %d\n"
+             "Axes cur/tgt: R_V=%d/%d R_H=%d/%d L_V=%d/%d L_H=%d/%d",
+             FW_VERSION,
+             modeToCStr(currentMode),
+             lidActionToCStr(currentLidAction),
+             static_cast<unsigned>(lidStage),
+             relaxStr,
+             describeEnabled ? "ON" : "OFF",
+             currentHorizNorm,
+             currentVertNorm,
+             activeEyeStepDeg,
+             rollActive ? "ON" : "OFF",
+             doubleBlinkQueued ? "QUEUED" : "NO",
+             eyeServos[0].currentAngle, eyeServos[0].targetAngle,
+             eyeServos[3].currentAngle, eyeServos[3].targetAngle,
+             eyeServos[1].currentAngle, eyeServos[1].targetAngle,
+             eyeServos[2].currentAngle, eyeServos[2].targetAngle,
+             eyeServos[4].currentAngle, eyeServos[4].targetAngle,
+             eyeServos[5].currentAngle, eyeServos[5].targetAngle);
+    return String(buf);
+  }
+
+  String buildLimitsReport()
+  {
+    String out;
+    out.reserve(512);
+    char line[128];
+    snprintf(line, sizeof(line), "--- Calibrated Servo Limits (ESP-32S v%s) ---\n", FW_VERSION);
+    out += line;
+    for (uint8_t i = 0; i < 6; ++i)
+    {
+      const ServoCal &s = eyeServos[i];
+      snprintf(line, sizeof(line), "%s: min=%d ctr=%d max=%d inv=%d cur=%d tgt=%d%s",
+               s.label, s.minSafe, s.center, s.maxSafe,
+               s.invertNorm ? 1 : 0, s.currentAngle, s.targetAngle,
+               (i < 5) ? "\n" : "");
+      out += line;
+    }
+    return out;
+  }
+
+  void refreshCachedReports(unsigned long now)
+  {
+    if (!g_reportMutex)
+      return;
+    if (now - g_lastReportBuildMs < 250 && g_latestStatusReport.length() > 0)
+      return;
+    const String st = buildStatusReport();
+    const String lm = buildLimitsReport();
+    if (xSemaphoreTake(g_reportMutex, pdMS_TO_TICKS(20)) == pdTRUE)
+    {
+      g_latestStatusReport = st;
+      g_latestLimitsReport = lm;
+      g_lastReportBuildMs = now;
+      xSemaphoreGive(g_reportMutex);
+    }
+  }
+
   void printStatus()
   {
-    Serial.printf("--- Wonk-E 32S Status (v%s) ---\n", FW_VERSION);
-    Serial.print(F("Mode: "));
-    Serial.print(modeToString(currentMode));
-    Serial.print(F(" | LidAction: "));
-    Serial.print(lidActionToString(currentLidAction));
-    Serial.print(F(" (stage "));
-    Serial.print(lidStage);
-    Serial.print(F(") | Relax: "));
-    Serial.print(servosRelaxed ? F("RELAXED") : (sleepRelaxEnabled ? F("ARMED") : F("OFF")));
-    Serial.print(F(" | Describe: "));
-    Serial.println(describeEnabled ? F("ON") : F("OFF"));
-
-    Serial.print(F("Gaze: h="));
-    Serial.print(currentHorizNorm, 2);
-    Serial.print(F(", v="));
-    Serial.print(currentVertNorm, 2);
-    Serial.print(F(" | step="));
-    Serial.print(activeEyeStepDeg);
-    Serial.print(F(" deg/tick | roll="));
-    Serial.print(rollActive ? F("ON") : F("OFF"));
-    Serial.print(F(" | 2xBlink="));
-    Serial.println(doubleBlinkQueued ? F("QUEUED") : F("NO"));
-
-    Serial.printf("R_LID (GPIO 13): %d -> %d | L_LID (GPIO 26): %d -> %d\n",
-                  eyeServos[0].currentAngle, eyeServos[0].targetAngle,
-                  eyeServos[3].currentAngle, eyeServos[3].targetAngle);
-    Serial.printf("Axes cur/tgt: R_V=%d/%d R_H=%d/%d L_V=%d/%d L_H=%d/%d\n",
-                  eyeServos[1].currentAngle, eyeServos[1].targetAngle,
-                  eyeServos[2].currentAngle, eyeServos[2].targetAngle,
-                  eyeServos[4].currentAngle, eyeServos[4].targetAngle,
-                  eyeServos[5].currentAngle, eyeServos[5].targetAngle);
+    Serial.println(buildStatusReport());
   }
 
   void printLimits()
   {
-    Serial.printf("--- Calibrated Servo Limits (ESP-32S v%s) ---\n", FW_VERSION);
-    for (uint8_t i = 0; i < 6; ++i)
-    {
-      const ServoCal &s = eyeServos[i];
-      Serial.printf("%s: min=%d ctr=%d max=%d inv=%d cur=%d tgt=%d\n",
-                    s.label, s.minSafe, s.center, s.maxSafe,
-                    s.invertNorm ? 1 : 0, s.currentAngle, s.targetAngle);
-    }
+    Serial.println(buildLimitsReport());
   }
 
   bool parseFloatStrict(const String &token, float &outVal)
@@ -1016,6 +1050,29 @@ bool wonkeEnqueueCommand(const String &raw)
   return xQueueSend(g_cmdQueue, &item, 0) == pdTRUE;
 }
 
+bool wonkeExecuteDiagnosticSync(const String &cmd, String &outText, uint32_t timeoutMs)
+{
+  (void)timeoutMs;
+  if (!g_reportMutex)
+    return false;
+  if (xSemaphoreTake(g_reportMutex, pdMS_TO_TICKS(100)) != pdTRUE)
+    return false;
+  if (cmd == "limits")
+  {
+    outText = g_latestLimitsReport;
+  }
+  else
+  {
+    outText = g_latestStatusReport;
+  }
+  xSemaphoreGive(g_reportMutex);
+  if (outText.length() == 0)
+  {
+    outText = (cmd == "limits") ? buildLimitsReport() : buildStatusReport();
+  }
+  return true;
+}
+
 void setup()
 {
   Serial.begin(115200);
@@ -1023,6 +1080,7 @@ void setup()
   randomSeed(esp_random());
 
   g_cmdQueue = xQueueCreate(8, sizeof(PendingCmd));
+  g_reportMutex = xSemaphoreCreateMutex();
 
   attachServos();
   for (uint8_t i = 0; i < 6; ++i)
@@ -1032,6 +1090,7 @@ void setup()
   delay(500);
 
   setEyelidsOpen();
+  refreshCachedReports(millis());
   nextBehaviorTime = millis() + 1200;
 
 #if defined(WONK_E_ENABLE_WIFI)
@@ -1052,6 +1111,7 @@ void loop()
 
   handleSerialCommands(now);
   drainCommandQueue(now);
+  refreshCachedReports(now);
   updateSequence(now);
 
   if (rollActive)
