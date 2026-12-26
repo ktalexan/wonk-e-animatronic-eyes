@@ -1,15 +1,28 @@
-// Wonk-E — Double-Eye Animatronic Motion Sketch — Version 7.1 (ESP-32S LEDC)
+// Wonk-E — Double-Eye Animatronic Motion Sketch — Version 7.2 (ESP-32S LEDC + Multi-SSID WebServer)
 // Rig: 32s | Hardware: ESP-32S + 6x MG90S on GPIOs 13, 14, 27, 26, 25, 33
 
 #include <Arduino.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+
+#if defined(WONK_E_ENABLE_WIFI)
+#include "wifi_control.h"
+#endif
 
 namespace
 {
 
-  constexpr const char *FW_VERSION = "7.1";
+  constexpr const char *FW_VERSION = "7.2";
+
+  struct PendingCmd
+  {
+    char text[128];
+  };
+
+  QueueHandle_t g_cmdQueue = nullptr;
 
   // 50 Hz servo PWM parameters (16-bit resolution)
   constexpr uint32_t SERVO_FREQ_HZ = 50;
@@ -22,11 +35,11 @@ namespace
   // Index 3: Left Lid  (GPIO 26) — higher = closed, lower = open
   constexpr int RIGHT_LID_OPEN = 115;
   constexpr int RIGHT_LID_CLOSED = 55;
-  constexpr int RIGHT_LID_SLEEP_CLOSED = 45; // Clamped to calibrated min_deg (45)
+  constexpr int RIGHT_LID_SLEEP_CLOSED = 45;
 
   constexpr int LEFT_LID_OPEN = 35;
   constexpr int LEFT_LID_CLOSED = 95;
-  constexpr int LEFT_LID_SLEEP_CLOSED = 105; // Clamped to calibrated min_deg (105)
+  constexpr int LEFT_LID_SLEEP_CLOSED = 105;
 
   // Blink & mood closure factors (0.0 = open, 1.0 = full closed)
   constexpr float BLINK_CLOSE_FACTOR = 0.80f;
@@ -35,7 +48,7 @@ namespace
   constexpr float DROWSY_CLOSE_FACTOR = 0.68f;
   constexpr float LID_TRACK_FACTOR = 0.18f;
 
-  // Slightly slower motion timing & step sizes (above UNO v6.3 baseline)
+  // Balanced motion timing & step sizes (between UNO v6.3 and prior 32S v7.1)
   constexpr unsigned long STEP_INTERVAL_MS = 16;
   constexpr int SACCADE_STEP_DEG = 6;
   constexpr int PURSUIT_STEP_DEG = 2;
@@ -58,7 +71,7 @@ namespace
     int minSafe;
     int center;
     int maxSafe;
-    bool invertNorm; // true if +1.0 norm moves toward minSafe
+    bool invertNorm;
     int currentAngle;
     int targetAngle;
 
@@ -72,13 +85,6 @@ namespace
           maxSafe(hi), invertNorm(inv), currentAngle(cur), targetAngle(tgt) {}
   };
 
-  // Index order:
-  //   0 = Right Lid   (GPIO 13)
-  //   1 = Right Vert  (GPIO 14, inverted: down=120, mid=85, up=50)
-  //   2 = Right Horiz (GPIO 27, inverted: left=120, mid=85, right=50)
-  //   3 = Left Lid    (GPIO 26, inverted: closed=105, mid=70, open=35)
-  //   4 = Left Vert   (GPIO 25, normal:   down=50, mid=85, up=120)
-  //   5 = Left Horiz  (GPIO 33, inverted: left=120, mid=80, right=50)
   ServoCal eyeServos[6] = {
       ServoCal(0, 13, "R_LID (GPIO 13)", 45, 80, 115, false, 80, 80),
       ServoCal(1, 14, "R_VERT (GPIO 14)", 50, 85, 120, true, 85, 85),
@@ -139,7 +145,7 @@ namespace
   unsigned long lidPhaseEndTime = 0;
   unsigned long surprisedEndTime = 0;
   unsigned long rollStartTime = 0;
-  uint8_t lidStage = 0; // 0=idle, 1=closing, 2=hold, 3=opening, 4=2nd blink gap
+  uint8_t lidStage = 0;
 
   uint32_t angleToDuty(int deg)
   {
@@ -439,10 +445,10 @@ namespace
     currentVertNorm = std::max(-1.0f, std::min(1.0f, vertNorm));
     activeEyeStepDeg = std::max(1, stepDeg);
 
-    setTargetNormalized(2, currentHorizNorm); // Right horiz (GPIO 27)
-    setTargetNormalized(5, currentHorizNorm); // Left horiz  (GPIO 33)
-    setTargetNormalized(1, currentVertNorm);  // Right vert  (GPIO 14)
-    setTargetNormalized(4, currentVertNorm);  // Left vert   (GPIO 25)
+    setTargetNormalized(2, currentHorizNorm);
+    setTargetNormalized(5, currentHorizNorm);
+    setTargetNormalized(1, currentVertNorm);
+    setTargetNormalized(4, currentVertNorm);
 
     if (lidStage == 0 &&
         currentMode != MODE_SLEEP &&
@@ -779,11 +785,8 @@ namespace
     }
   }
 
-  void handleSerialCommands(unsigned long now)
+  void executeCommand(String cmd, unsigned long now)
   {
-    if (Serial.available() == 0)
-      return;
-    String cmd = Serial.readStringUntil('\n');
     cmd.trim();
     cmd.toLowerCase();
     if (cmd.length() == 0)
@@ -975,13 +978,51 @@ namespace
     }
   }
 
+  void drainCommandQueue(unsigned long now)
+  {
+    if (!g_cmdQueue)
+      return;
+    PendingCmd item{};
+    while (xQueueReceive(g_cmdQueue, &item, 0) == pdTRUE)
+    {
+      executeCommand(String(item.text), now);
+    }
+  }
+
+  void handleSerialCommands(unsigned long now)
+  {
+    if (Serial.available() == 0)
+      return;
+    String cmd = Serial.readStringUntil('\n');
+    cmd.trim();
+    if (cmd.length() > 0)
+    {
+      executeCommand(cmd, now);
+    }
+  }
+
 } // namespace
+
+bool wonkeEnqueueCommand(const String &raw)
+{
+  if (!g_cmdQueue)
+    return false;
+  String trimmed = raw;
+  trimmed.trim();
+  if (trimmed.isEmpty())
+    return false;
+  PendingCmd item{};
+  trimmed.substring(0, sizeof(item.text) - 1).toCharArray(item.text, sizeof(item.text));
+  return xQueueSend(g_cmdQueue, &item, 0) == pdTRUE;
+}
 
 void setup()
 {
   Serial.begin(115200);
   delay(300);
   randomSeed(esp_random());
+
+  g_cmdQueue = xQueueCreate(8, sizeof(PendingCmd));
 
   attachServos();
   for (uint8_t i = 0; i < 6; ++i)
@@ -993,6 +1034,10 @@ void setup()
   setEyelidsOpen();
   nextBehaviorTime = millis() + 1200;
 
+#if defined(WONK_E_ENABLE_WIFI)
+  wonke_wifi::begin("wonk-e-32s");
+#endif
+
   Serial.printf("Wonk-E 32S Motion Sketch v%s Ready (GPIOs 13,14,27 & 26,25,33).\n", FW_VERSION);
   printMenu();
 }
@@ -1000,7 +1045,13 @@ void setup()
 void loop()
 {
   const unsigned long now = millis();
+
+#if defined(WONK_E_ENABLE_WIFI)
+  wonke_wifi::loop();
+#endif
+
   handleSerialCommands(now);
+  drainCommandQueue(now);
   updateSequence(now);
 
   if (rollActive)
